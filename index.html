@@ -462,7 +462,7 @@
 
 <script>
     // --- CONFIGURACIÓN GOOGLE ---
-    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzcQlhtW7xYzQ2F3KlR4-qzPMTROaBjTjjLlwTShhnnY7Knvw7MPn-efQebHC66820Bsg/exec"; 
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz6HIR_88Bug0xsTpaqqXnnwe-aMTihGenTkHXdPfaf3rGZ6KMqNZfCF9ofEB_u7fR00w/exec"; 
     let datosEstudiante = null;
 
     // --- NUEVAS VARIABLES DE AVANCE ---
@@ -581,37 +581,57 @@
     }
 
     // --- NUEVA FUNCIÓN DE ACTUALIZACIÓN EN TIEMPO REAL ---
-			async function actualizarAvanceNube() {
-				if (!datosEstudiante) return;
-				
-				preguntasVistas.add(indice);
-				let respondidas = respuestas.filter(r => r !== undefined && r !== null).length;
-				
-				// --- CÁLCULO DE NOTA EN TIEMPO REAL (NUEVO) ---
-				let aciertos = 0;
-				respuestas.forEach((res, i) => {
-					if (res !== undefined && res !== null && res === _k[i]) {
-						aciertos++;
-					}
-				});
-				const notaActual = `${aciertos * 2} / 100`;
-				const avanceTexto = `Vistas: ${preguntasVistas.size}, Resp: ${respondidas}`;
-				
-				try {
-					fetch(SCRIPT_URL, {
-						method: 'POST',
-						mode: 'no-cors',
-						body: JSON.stringify({ 
-							action: 'avance', 
-							fila: datosEstudiante.fila, 
-							avance: avanceTexto,
-							notaParcial: notaActual // Esto se enviará a la Columna F
-						})
-					});
-				} catch (e) {
-					console.log("Error de red");
+
+			function seleccionarOpcion(idx) {
+					if (enPausa) return;
+					respuestas[indice] = idx;
+					marcarOpcionSeleccionada(idx);
+					
+					// ESTA LÍNEA ES LA QUE PINTA LA HOJA EN TIEMPO REAL
+					actualizarAvanceNube(); 
 				}
-			}
+				async function actualizarAvanceNube() {
+						if (!datosEstudiante) return;
+						
+						// 1. Actualizar Vistas y Contador
+						preguntasVistas.add(indice);
+						const totalResp = respuestas.filter(r => r !== undefined && r !== null).length;
+						const avanceTexto = `Vistas: ${preguntasVistas.size}, Resp: ${totalResp}`;
+
+						// 2. Calcular Nota Parcial (Columna F)
+						let aciertos = 0;
+						respuestas.forEach((res, i) => {
+							if (res === _k[i]) aciertos++;
+						});
+						const notaActual = `${aciertos * 2} / 100`;
+
+						// 3. Preparar Letra y Verificación de Acierto
+						let letraParaHoja = "No respondido";
+						let esCorrecta = false;
+						
+						if (respuestas[indice] !== undefined && respuestas[indice] !== null) {
+							letraParaHoja = respuestas[indice]; // Envía la letra (A, B, C, D)
+							esCorrecta = (respuestas[indice] === _k[indice]);
+						}
+
+						try {
+							fetch(SCRIPT_URL, {
+								method: 'POST',
+								mode: 'no-cors',
+								body: JSON.stringify({ 
+									action: 'avance', 
+									fila: datosEstudiante.fila, 
+									avance: avanceTexto,
+									notaParcial: notaActual,
+									preguntaIndice: indice, // Esto garantiza que vaya a la columna correcta
+									letra: letraParaHoja,
+									esCorrecto: esCorrecta
+								})
+							});
+						} catch (e) {
+							console.error("Error al sincronizar con la hoja");
+						}
+					}
 
     function pausarPorRed() {
         if (enPausa) return;
@@ -767,7 +787,7 @@
             });
         }
         else if (data.tipo === "etapa2") {
-            document.getElementById('texto-pregunta').innerText = "Segunda Etapa del Examen";
+            document.getElementById('texto-pregunta').innerText = "";
             zona.innerHTML = `
                 <div class="layout-etapa2">
                     <img src="${data.imagen}" class="img-lateral">
@@ -824,9 +844,14 @@
                 if (queda >= 0) document.getElementById('contador-numero').innerText = Math.ceil(queda / 1000);
             }
         }, 1000);
-        temporizador = setTimeout(() => {
-            if (!enPausa) { indice++; mostrarPregunta(); }
-        }, ms);
+		// Dentro de empezarTimer, en la parte del setTimeout final:
+			temporizador = setTimeout(() => {
+				if (!enPausa) { 
+					actualizarAvanceNube(); // <--- Añade esto aquí para que marque "No respondido" si se acaba el tiempo
+					indice++; 
+					mostrarPregunta(); 
+				}
+			}, ms);
     }
 
     document.getElementById('btnGuardarEnviar').onclick = () => {
@@ -837,7 +862,7 @@
         document.getElementById('modal-confirmacion').style.display = 'none';
     }
 
-    async function procesarEnvioFinal() {
+async function procesarEnvioFinal() {
         cerrarModal();
         clearInterval(intervaloGlobal);
         const pantallaCarga = document.getElementById('pantalla-carga-final');
@@ -846,8 +871,14 @@
         msjCarga.innerText = "Guardando respuestas...";
 
         const aciertos = respuestas.filter((r, i) => r === _k[i]).length;
-		const notaSobre100 = aciertos * 2; // Multiplica cada acierto por 2
-		const notaFinal = `${notaSobre100} / 100`;
+        const notaSobre100 = aciertos * 2; 
+        const notaFinal = `${notaSobre100} / 100`;
+
+        // --- NUEVO: Generar lista de aciertos/errores para la columna R ---
+        let detallesResultados = [];
+        for (let i = 0; i < examenData.length; i++) {
+            detallesResultados.push(respuestas[i] === _k[i] ? "Correcto" : "Incorrecto");
+        }
 
         try {
             const response = await fetch(SCRIPT_URL, {
@@ -855,7 +886,8 @@
                 body: JSON.stringify({ 
                     action: 'guardar', 
                     fila: datosEstudiante.fila, 
-                    nota: notaFinal 
+                    nota: notaFinal,
+                    detalles: detallesResultados // Enviamos el array de 50 respuestas
                 })
             });
             const res = await response.json();
@@ -872,48 +904,33 @@
         }
     }
 
-		/* PISTA: Busca "function finalizar" y reemplaza todo su contenido */
-		function finalizar(fecha, nota) {
-			// Ocultar elementos de navegación y preguntas
-			document.getElementById('nav-panel').style.display = 'none';
-			document.getElementById('pantalla-pregunta').style.display = 'none';
-			if(document.getElementById('btnFinalizarManual')) {
-				document.getElementById('btnFinalizarManual').style.display = 'none';
-			}
-			
-			const finalDiv = document.getElementById('pantalla-final');
-			
-			// Generar fecha actual en el formato solicitado
-			const hoy = new Date();
-			const meses = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
-			const fechaTexto = `FECHA: ${hoy.getDate().toString().padStart(2,'0')} DE ${meses[hoy.getMonth()]} DEL ${hoy.getFullYear()} A HORAS: ${hoy.getHours().toString().padStart(2,'0')}:${hoy.getMinutes().toString().padStart(2,'0')}`;
+    function finalizar(fecha, nota) {
+        document.getElementById('nav-panel').style.display = 'none';
+        document.getElementById('pantalla-pregunta').style.display = 'none';
+        const finalDiv = document.getElementById('pantalla-final');
+        
+        const hoy = new Date();
+        const meses = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
+        const fechaTexto = `${hoy.getDate()} DE ${meses[hoy.getMonth()]} DEL ${hoy.getFullYear()}`;
 
-			// PISTA: Dentro de function finalizar, busca y ajusta estos detalles:
-			finalDiv.innerHTML = `
-				<div class="card-resultado">
-					<img src="LOGO_EIE.png" style="width: 50px; margin-bottom: 5px;">
-					
-					<h3 style="color: #1a73e8; margin: 0 0 10px 0; font-size: 1.2em;">RESULTADO DE EVALUACIÓN</h3>
-					
-					<div class="detalle-final">
-						<p style="margin: 5px 0;"><strong>ESTUDIANTE:</strong> ${datosEstudiante.nombre}</p>
-						<p style="margin: 5px 0;"><strong>C.I.:</strong> ${numCarnet}</p>
-						<p style="margin: 5px 0;"><strong>CURSO:</strong> ${datosEstudiante.curso}</p>
-						<p style="margin: 5px 0;"><strong>LIBRO:</strong> ${datosEstudiante.libro}</p>
-						<p style="margin: 5px 0;"><strong>REGISTRO:</strong> ${fechaTexto}</p>
-					</div>
-
-					<div class="nota-destacada">
-						NOTA OBTENIDA: ${nota}
-					</div>
-
-					<button onclick="window.location.href='https://eievirtual2026.github.io/LOGIN/'" class="btn-primario" style="margin-top: 10px; padding: 10px 25px; width: 100%;">
-						🏠 VOLVER A INICIO
-					</button>
-				</div>
-			`;
-			finalDiv.style.display = 'block';
-		}
+        finalDiv.innerHTML = `
+            <div class="card-resultado" id="certificado-area">
+                <img src="LOGO_EIE.png" style="width: 50px; margin-bottom: 5px;">
+                <h3 style="color: #1a73e8; margin: 0 0 10px 0;">RESULTADO DE EVALUACIÓN</h3>
+                <div class="detalle-final">
+                    <p><strong>ESTUDIANTE:</strong> ${datosEstudiante.nombre}</p>
+                    <p><strong>C.I.:</strong> ${numCarnet}</p>
+                    <p><strong>FECHA:</strong> ${fechaTexto}</p>
+                </div>
+                <div class="nota-destacada">NOTA OBTENIDA: ${nota}</div>
+                <div class="no-exportar">
+                    <button onclick="descargarPDF()" class="btn-primario" style="background:#34a853; margin-bottom:10px;">📥 DESCARGAR PDF</button>
+                    <button onclick="window.location.href='https://eievirtual2026.github.io/LOGIN/'" class="btn-primario">🏠 INICIO</button>
+                </div>
+            </div>
+        `;
+        finalDiv.style.display = 'block';
+    }
 
     document.getElementById('btnSiguiente').onclick = function() {
         if (!enPausa) {
@@ -922,32 +939,24 @@
             indice++;
             mostrarPregunta();
         }
-    
-		function descargarPDF() {
-			const elemento = document.getElementById('certificado-area');
-			const botones = document.querySelector('.no-exportar');
-			
-			// Ocultar botones para que no salgan en el PDF
-			botones.style.visibility = 'hidden';
+    };
 
-			const opciones = {
-				margin:       10,
-				filename:     `Resultado_${numCarnet}.pdf`,
-				image:        { type: 'jpeg', quality: 0.98 },
-				html2canvas:  { scale: 2, useCORS: true },
-				jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
-			};
+    function descargarPDF() {
+        const elemento = document.getElementById('certificado-area');
+        const botones = document.querySelector('.no-exportar');
+        if(botones) botones.style.display = 'none';
 
-			html2pdf().set(opciones).from(elemento).save().then(() => {
-				// Volver a mostrar los botones después de generar el PDF
-				botones.style.visibility = 'visible';
-			}).catch(err => {
-				alert("Error al generar PDF. Intente nuevamente.");
-				botones.style.visibility = 'visible';
-			});
-		}
-		
-	};
+        const opciones = {
+            margin: 10,
+            filename: `Resultado_${numCarnet}.pdf`,
+            html2canvas: { scale: 2 },
+            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+        };
+
+        html2pdf().set(opciones).from(elemento).save().then(() => {
+            if(botones) botones.style.display = 'block';
+        });
+    }
 </script>
 </body>
 </html>
